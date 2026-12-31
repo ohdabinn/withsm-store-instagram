@@ -1,6 +1,6 @@
 // 매장 인스타그램 자동 집계. GitHub Actions가 3시간마다 실행하고 결과를 data/data.json에 저장합니다.
-// 토큰은 이 파일에 적지 말고 GitHub 저장소의 Secrets(IG_TOKEN)에만 넣으세요.
-// IG_TOKEN 하나로 비즈니스 포트폴리오의 모든 매장을 읽습니다. 포트폴리오에 없는 매장은 IG_TOKEN_1, IG_TOKEN_2 ...로 따로 추가할 수 있습니다.
+// 토큰은 이 파일에 적지 말고 GitHub 저장소의 Secrets(IG_TOKEN_1 등)에만 넣으세요.
+// 매장마다 토큰이 다르면 IG_TOKEN_1, IG_TOKEN_2 ... 순서로 넣습니다. 토큰 하나에 여러 매장이 들어 있어도 모두 읽습니다.
 import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { hkdfSync, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
@@ -142,7 +142,7 @@ async function collect(a, ig, now) {
 }
 
 async function main() {
-  if (!MAIN && !SEEDS.length) return console.log('토큰 대기 중: 저장소 Settings > Secrets and variables > Actions에 IG_TOKEN을 추가하면 집계가 시작됩니다.');
+  if (!MAIN && !SEEDS.length) return console.log('토큰 대기 중: 저장소 Settings > Secrets and variables > Actions에 IG_TOKEN_1을 추가하면 집계가 시작됩니다.');
   const conf = JSON.parse(readFileSync('accounts.json', 'utf8'));
   const low = s => String(s).replace(/^@/, '').trim().toLowerCase();
   const names = Object.fromEntries(Object.entries(conf['매장이름'] || {}).map(([k, v]) => [low(k), v]));
@@ -170,28 +170,32 @@ async function main() {
     } catch (e) { warn.push(`${label}: ${e.message}`); }       // 한 계정이 실패해도 나머지는 계속, 기존 기록은 유지
   }
 
-  // 토큰 하나로 포트폴리오에 묶인 매장 전체
-  if (MAIN) {
-    TOKEN = MAIN; used.add(MAIN); API = FB + '/v25.0';
-    try {
-      const list = await pages('/me/assigned_instagram_accounts', { fields: 'id,username', limit: 100 });
-      console.log(`연결된 인스타그램 ${list.length}개: ${list.map(x => '@' + x.username).join(', ')}`);
-      if (!list.length) throw Error('토큰에 연결된 인스타그램이 없습니다. 토큰을 만들 때 매장 계정을 모두 선택했는지 확인하세요.');
-      for (const x of list) {
-        try { await run({ ...await get('/' + x.id, { fields: 'username,name,followers_count,media_count' }), id: String(x.id) }); }
-        catch (e) { warn.push(`@${x.username}: ${e.message}`); }
-      }
-    } catch (e) { warn.push(`IG_TOKEN: ${e.message}`); }
+  // 통합 로그인 토큰: 토큰에 연결된 매장을 모두 읽음 (매장 하나짜리 토큰도 같은 방식)
+  async function unified(token, label) {
+    TOKEN = token; used.add(token); API = FB + '/v25.0';
+    const list = await pages('/me/assigned_instagram_accounts', { fields: 'id,username', limit: 100 });
+    if (!list.length) throw Error('토큰에 연결된 인스타그램이 없습니다. 토큰을 만들 때 매장 계정을 선택했는지 확인하세요.');
+    console.log(`${label}: ${list.map(x => '@' + x.username).join(', ')}`);
+    for (const x of list) {
+      if (seen.has(low(x.username))) continue;
+      try { await run({ ...await get('/' + x.id, { fields: 'username,name,followers_count,media_count' }), id: String(x.id) }, label); }
+      catch (e) { warn.push(`${label} @${x.username}: ${e.message}`); }
+    }
   }
-  // 매장별 토큰
-  API = HOST + '/v25.0';
-  for (const [n, seed] of SEEDS) {
+  // Instagram 로그인 토큰 (60일짜리, 자동 연장)
+  async function login(n, seed) {
+    API = HOST + '/v25.0';
+    await openToken(n, seed, store, now);
+    save(KEEP, store);
+    const me = await get('/me', { fields: 'user_id,username,name,followers_count,media_count' });
+    await run({ ...me, id: String(me.user_id || me.id) }, 'IG_TOKEN_' + n);
+  }
+  for (const [n, seed] of [...(MAIN ? [['', MAIN]] : []), ...SEEDS]) {
+    const label = n ? 'IG_TOKEN_' + n : 'IG_TOKEN';
     try {
-      await openToken(n, seed, store, now);
-      save(KEEP, store);
-      const me = await get('/me', { fields: 'user_id,username,name,followers_count,media_count' });
-      await run({ ...me, id: String(me.user_id || me.id) }, 'IG_TOKEN_' + n);
-    } catch (e) { warn.push(`IG_TOKEN_${n}: ${e.message}`); }
+      try { await unified(seed, label); }
+      catch (e) { if (!n || e.code !== 190) throw e; await login(n, seed); }
+    } catch (e) { warn.push(`${label}: ${e.message}`); }
   }
   if (ok) db.updated = new Date(now).toISOString();
   save(FILE, db);
