@@ -1,0 +1,10 @@
+{
+  "매장이름": {
+    "withsm_chipyeong": "치평점",
+    "withsm_suwan": "수완점",
+    "withsm_wolgok": "월곡점",
+    "withsm_unam": "운암점",
+    "withsm_jindo": "진도점"
+  },
+  "제외": ["withsm_on", "withsm_official", "ohdabinn"]
+}
